@@ -6,7 +6,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include(FetchContent)
 
-# 1. Descargar JUCE automáticamente en la nube
 FetchContent_Declare(
     JUCE
     GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
@@ -14,7 +13,6 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
-# 2. Descargar NeuralAmpModelerCore sin ejecutar su CMakeLists de tools
 FetchContent_Declare(
     NAMCore
     GIT_REPOSITORY https://github.com/sdatkinson/NeuralAmpModelerCore.git
@@ -27,7 +25,6 @@ endif()
 
 file(GLOB NAM_SOURCES "${namcore_SOURCE_DIR}/NAM/*.cpp")
 
-# 3. Configurar el Plugin VST3 y Standalone
 juce_add_plugin(PetizoNamLoader
     COMPANY_NAME "Petizo Orejudo"
     IS_SYNTH FALSE
@@ -42,12 +39,14 @@ juce_add_plugin(PetizoNamLoader
 )
 
 target_sources(PetizoNamLoader PRIVATE
-    Source/PluginProcessor.cpp
-    Source/PluginEditor.cpp
+    PluginProcessor.cpp
+    Source/Source/Source/PluginEditor.cpp
     ${NAM_SOURCES}
 )
 
 target_include_directories(PetizoNamLoader PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source"
     "${namcore_SOURCE_DIR}"
     "${namcore_SOURCE_DIR}/Dependencies/eigen"
     "${namcore_SOURCE_DIR}/Dependencies/nlohmann"
