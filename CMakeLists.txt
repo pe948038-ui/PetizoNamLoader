@@ -1,3 +1,4 @@
+
 cmake_minimum_required(VERSION 3.22)
 project(PetizoNamLoader VERSION 1.0.0)
 
@@ -24,6 +25,15 @@ if(NOT namcore_POPULATED)
 endif()
 
 file(GLOB NAM_SOURCES "${namcore_SOURCE_DIR}/NAM/*.cpp")
+file(GLOB_RECURSE PLUGIN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Plugin*.cpp")
+file(GLOB_RECURSE PLUGIN_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/Plugin*.h")
+
+set(HEADER_DIRS "")
+foreach(HEADER_FILE ${PLUGIN_HEADERS})
+    get_filename_component(DIR_PATH ${HEADER_FILE} PATH)
+    list(APPEND HEADER_DIRS ${DIR_PATH})
+endforeach()
+list(REMOVE_DUPLICATES HEADER_DIRS)
 
 juce_add_plugin(PetizoNamLoader
     COMPANY_NAME "Petizo Orejudo"
@@ -39,14 +49,12 @@ juce_add_plugin(PetizoNamLoader
 )
 
 target_sources(PetizoNamLoader PRIVATE
-    PluginProcessor.cpp
-    Source/Source/Source/PluginEditor.cpp
+    ${PLUGIN_SOURCES}
     ${NAM_SOURCES}
 )
 
 target_include_directories(PetizoNamLoader PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source"
+    ${HEADER_DIRS}
     "${namcore_SOURCE_DIR}"
     "${namcore_SOURCE_DIR}/Dependencies/eigen"
     "${namcore_SOURCE_DIR}/Dependencies/nlohmann"
