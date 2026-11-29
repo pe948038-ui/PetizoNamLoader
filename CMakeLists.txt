@@ -14,13 +14,18 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
-# 2. Descargar el motor DSP oficial de Neural Amp Modeler
+# 2. Descargar NeuralAmpModelerCore sin ejecutar su CMakeLists de tools
 FetchContent_Declare(
     NAMCore
     GIT_REPOSITORY https://github.com/sdatkinson/NeuralAmpModelerCore.git
     GIT_TAG main
 )
-FetchContent_MakeAvailable(NAMCore)
+FetchContent_GetProperties(NAMCore)
+if(NOT namcore_POPULATED)
+    FetchContent_Populate(NAMCore)
+endif()
+
+file(GLOB NAM_SOURCES "${namcore_SOURCE_DIR}/NAM/*.cpp")
 
 # 3. Configurar el Plugin VST3 y Standalone
 juce_add_plugin(PetizoNamLoader
@@ -39,6 +44,13 @@ juce_add_plugin(PetizoNamLoader
 target_sources(PetizoNamLoader PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
+    ${NAM_SOURCES}
+)
+
+target_include_directories(PetizoNamLoader PRIVATE
+    "${namcore_SOURCE_DIR}"
+    "${namcore_SOURCE_DIR}/Dependencies/eigen"
+    "${namcore_SOURCE_DIR}/Dependencies/nlohmann"
 )
 
 target_compile_definitions(PetizoNamLoader PUBLIC
@@ -50,7 +62,6 @@ target_compile_definitions(PetizoNamLoader PUBLIC
 target_link_libraries(PetizoNamLoader PRIVATE
     juce::juce_audio_utils
     juce::juce_dsp
-    NeuralAmpModelerCore
     PUBLIC
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
