@@ -46,6 +46,7 @@ juce_add_plugin(PetizoNamLoader
     PLUGIN_CODE Pnam
     FORMATS VST3 Standalone
     PRODUCT_NAME "Petizo NAM Loader"
+    VST3_CATEGORIES
 )
 
 target_sources(PetizoNamLoader PRIVATE
