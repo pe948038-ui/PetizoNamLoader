@@ -1,11 +1,19 @@
+
+}
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <vector>
+#include <cmath>
 
 PetizoNamAudioProcessor::PetizoNamAudioProcessor()
-    : AudioProcessor (BusesProperties()
-                        .withInput  ("Input",  juce::AudioChannelSet::mono(), true)
-                        .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "Parameters", createParameterLayout())
+    : AudioProcessor(BusesProperties()
+        .withInput("Input", juce::AudioChannelSet::stereo(), true)
+        .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts(*this, nullptr, "PARAMETERS", createParameterLayout())
+{
+}
+
+PetizoNamAudioProcessor::~PetizoNamAudioProcessor()
 {
 }
 
@@ -13,170 +21,215 @@ juce::AudioProcessorValueTreeState::ParameterLayout PetizoNamAudioProcessor::cre
 {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
 
-    params.push_back (std::make_unique<juce::AudioParameterFloat>(
-        "inputGain", "Input (dB)", juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat>(
-        "gateThresh", "Gate (dB)", juce::NormalisableRange<float>(-90.0f, -10.0f, 0.5f), -65.0f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat>(
-        "outputGain", "Output (dB)", juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f));
-    params.push_back (std::make_unique<juce::AudioParameterBool>(
-        "irBypass", "IR Active", true));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        "input", "Input", juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        "gate", "Gate", juce::NormalisableRange<float>(-90.0f, 0.0f, 0.5f), -60.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        "master", "Master", juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f));
 
     return { params.begin(), params.end() };
 }
 
-bool PetizoNamAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+const juce::String PetizoNamAudioProcessor::getName() const
 {
-    const auto& mainIn  = layouts.getMainInputChannelSet();
-    const auto& mainOut = layouts.getMainOutputChannelSet();
-    return (mainIn == juce::AudioChannelSet::mono() || mainIn == juce::AudioChannelSet::stereo())
-        && (mainOut == juce::AudioChannelSet::mono() || mainOut == juce::AudioChannelSet::stereo());
+    return JucePlugin_Name;
 }
 
-void PetizoNamAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+bool PetizoNamAudioProcessor::acceptsMidi() const { return false; }
+bool PetizoNamAudioProcessor::producesMidi() const { return false; }
+bool PetizoNamAudioProcessor::isMidiEffect() const { return false; }
+double PetizoNamAudioProcessor::getTailLengthSeconds() const { return 0.0; }
+
+int PetizoNamAudioProcessor::getNumPrograms() { return 1; }
+int PetizoNamAudioProcessor::getCurrentProgram() { return 0; }
+void PetizoNamAudioProcessor::setCurrentProgram(int) {}
+const juce::String PetizoNamAudioProcessor::getProgramName(int) { return {}; }
+void PetizoNamAudioProcessor::changeProgramName(int, const juce::String&) {}
+
+void PetizoNamAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
-    currentSpec.sampleRate = sampleRate;
-    currentSpec.maximumBlockSize = static_cast<juce::uint32>(samplesPerBlock);
-    currentSpec.numChannels = 1;
+    currentSampleRate = sampleRate;
+    currentBlockSize = samplesPerBlock;
 
-    noiseGate.prepare (currentSpec);
-    noiseGate.setRatio (10.0f);
-    noiseGate.setAttack (1.0f);
-    noiseGate.setRelease (80.0f);
+    juce::dsp::ProcessSpec spec;
+    spec.sampleRate = sampleRate;
+    spec.maximumBlockSize = static_cast<juce::uint32>(samplesPerBlock);
+    spec.numChannels = static_cast<juce::uint32>(getTotalNumOutputChannels());
 
-    irConvolver.prepare (currentSpec);
-
-    inputDoubleBuffer.resize (static_cast<size_t>(samplesPerBlock), 0.0);
-    outputDoubleBuffer.resize (static_cast<size_t>(samplesPerBlock), 0.0);
+    irProcessor.prepare(spec);
+    irProcessor.reset();
 }
 
-bool PetizoNamAudioProcessor::loadNamModel (const juce::File& file)
+void PetizoNamAudioProcessor::releaseResources()
 {
-    if (! file.existsAsFile())
+}
+
+bool PetizoNamAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
+{
+    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::mono()
+        && layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
         return false;
 
-    try
-    {
-        auto newModel = nam::get_dsp (file.getFullPathName().toStdString());
-        if (newModel != nullptr)
-        {
-            std::lock_guard<std::mutex> lock (modelMutex);
-            namModel = std::move (newModel);
-            currentNamFile = file;
-            return true;
-        }
-    }
-    catch (...) {}
-    return false;
-}
-
-bool PetizoNamAudioProcessor::loadImpulseResponse (const juce::File& file)
-{
-    if (! file.existsAsFile())
+    if (layouts.getMainOutputChannelSet() != layouts.getMainInputChannelSet())
         return false;
 
-    irConvolver.loadImpulseResponse (
-        file,
-        juce::dsp::Convolution::Stereo::no,
-        juce::dsp::Convolution::Trim::yes,
-        0,
-        juce::dsp::Convolution::Normalise::yes
-    );
-    currentIrFile = file;
     return true;
 }
 
-void PetizoNamAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void PetizoNamAudioProcessor::loadNamModel(const juce::File& namFile)
 {
-    juce::ScopedNoDenormals noDenormals;
-    const int numSamples = buffer.getNumSamples();
-
-    if (numSamples == 0)
+    if (!namFile.existsAsFile())
         return;
 
-    const float inGainDb   = apvts.getRawParameterValue ("inputGain")->load();
-    const float gateDb     = apvts.getRawParameterValue ("gateThresh")->load();
-    const float outGainDb  = apvts.getRawParameterValue ("outputGain")->load();
-    const bool irActive    = apvts.getRawParameterValue ("irBypass")->load() > 0.5f;
-
-    const float inLinear  = juce::Decibels::decibelsToGain (inGainDb);
-    const float outLinear = juce::Decibels::decibelsToGain (outGainDb);
-
-    // 1. Input Gain + pico de entrada + Noise Gate sobre canal mono 0
-    buffer.applyGain (0, 0, numSamples, inLinear);
-    const float inPeak = buffer.getMagnitude (0, 0, numSamples);
-    inputPeakLevel.store (inPeak, std::memory_order_relaxed);
-
-    noiseGate.setThreshold (gateDb);
-
-    juce::dsp::AudioBlock<float> fullBlock (buffer);
-    auto monoBlock = fullBlock.getSingleChannelBlock (0);
-    juce::dsp::ProcessContextReplacing<float> monoContext (monoBlock);
-    noiseGate.process (monoContext);
-
-    // 2. Procesamiento Neuronal (.nam)
+    const juce::ScopedLock sl(dspLock);
+    try
     {
-        std::unique_lock<std::mutex> lock (modelMutex, std::try_to_lock);
-        if (lock.owns_lock() && namModel != nullptr)
+        auto model = nam::get_dsp(namFile.getFullPathName().toStdString());
+        if (model != nullptr)
         {
-            if (inputDoubleBuffer.size() < static_cast<size_t>(numSamples))
-            {
-                inputDoubleBuffer.resize (static_cast<size_t>(numSamples));
-                outputDoubleBuffer.resize (static_cast<size_t>(numSamples));
-            }
+            namModel = std::move(model);
+            namLoaded = true;
+            currentNamName = namFile.getFileName();
+        }
+    }
+    catch (...)
+    {
+        namModel.reset();
+        namLoaded = false;
+    }
+}
 
-            const float* readPtr = buffer.getReadPointer (0);
-            for (int i = 0; i < numSamples; ++i)
-                inputDoubleBuffer[static_cast<size_t>(i)] = static_cast<double>(readPtr[i]);
+void PetizoNamAudioProcessor::loadImpulseResponse(const juce::File& irFile)
+{
+    if (!irFile.existsAsFile())
+        return;
 
-            namModel->process (inputDoubleBuffer.data(), outputDoubleBuffer.data(), numSamples);
-            namModel->finalize_(numSamples);
+    const juce::ScopedLock sl(dspLock);
+    try
+    {
+        irProcessor.loadImpulseResponse(
+            irFile,
+            juce::dsp::Convolution::Stereo::yes,
+            juce::dsp::Convolution::Trim::yes,
+            0);
+        irLoaded = true;
+        currentIrName = irFile.getFileName();
+    }
+    catch (...)
+    {
+        irLoaded = false;
+    }
+}
 
-            float* writePtr = buffer.getWritePointer (0);
-            for (int i = 0; i < numSamples; ++i)
-                writePtr[i] = static_cast<float>(outputDoubleBuffer[static_cast<size_t>(i)]);
+void PetizoNamAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    const int numChannels = buffer.getNumChannels();
+    const int numSamples = buffer.getNumSamples();
+    if (numChannels == 0 || numSamples == 0)
+        return;
+
+    const float inputGainDb = apvts.getRawParameterValue("input")->load();
+    const float gateDb = apvts.getRawParameterValue("gate")->load();
+    const float masterGainDb = apvts.getRawParameterValue("master")->load();
+
+    const float inputGainLin = juce::Decibels::decibelsToGain(inputGainDb);
+    const float gateThresholdLin = juce::Decibels::decibelsToGain(gateDb);
+    const float masterGainLin = juce::Decibels::decibelsToGain(masterGainDb);
+
+    buffer.applyGain(inputGainLin);
+
+    float maxIn = 0.0f;
+    for (int ch = 0; ch < numChannels; ++ch)
+    {
+        const float* data = buffer.getReadPointer(ch);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float absSample = std::abs(data[i]);
+            if (absSample > maxIn)
+                maxIn = absSample;
+        }
+    }
+    inputLevel.store(maxIn);
+
+    for (int ch = 0; ch < numChannels; ++ch)
+    {
+        float* data = buffer.getWritePointer(ch);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            if (std::abs(data[i]) < gateThresholdLin)
+                data[i] *= 0.05f;
         }
     }
 
-    // 3. Cargador de Impulsos de Gabinete (IR)
-    if (irActive && currentIrFile.existsAsFile())
-        irConvolver.process (monoContext);
-
-    // 4. Output Gain, copiado a salida estéreo y pico de salida
-    buffer.applyGain (0, 0, numSamples, outLinear);
-    for (int ch = 1; ch < buffer.getNumChannels(); ++ch)
-        buffer.copyFrom (ch, 0, buffer, 0, 0, numSamples);
-
-    float outPeak = 0.0f;
-    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
-        outPeak = juce::jmax (outPeak, buffer.getMagnitude (ch, 0, numSamples));
-    outputPeakLevel.store (outPeak, std::memory_order_relaxed);
-}
-
-void PetizoNamAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
-{
-    auto state = apvts.copyState();
-    state.setProperty ("namPath", currentNamFile.getFullPathName(), nullptr);
-    state.setProperty ("irPath", currentIrFile.getFullPathName(), nullptr);
-    std::unique_ptr<juce::XmlElement> xml (state.createXml());
-    copyXmlToBinary (*xml, destData);
-}
-
-void PetizoNamAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
-{
-    std::unique_ptr<juce::XmlElement> xmlState (getXmlFromBinary (data, sizeInBytes));
-    if (xmlState != nullptr && xmlState->hasTagName (apvts.state.getType()))
     {
-        auto tree = juce::ValueTree::fromXml (*xmlState);
-        apvts.replaceState (tree);
-        loadNamModel (juce::File (tree.getProperty ("namPath").toString()));
-        loadImpulseResponse (juce::File (tree.getProperty ("irPath").toString()));
+        const juce::ScopedLock sl(dspLock);
+        if (namLoaded && namModel != nullptr)
+        {
+            std::vector<double> inBuf(static_cast<size_t>(numSamples), 0.0);
+            std::vector<double> outBuf(static_cast<size_t>(numSamples), 0.0);
+
+            const float* ch0 = buffer.getReadPointer(0);
+            for (int i = 0; i < numSamples; ++i)
+                inBuf[static_cast<size_t>(i)] = static_cast<double>(ch0[i]);
+
+            double* inPtr = inBuf.data();
+            double* outPtr = outBuf.data();
+            namModel->process(&inPtr, &outPtr, numSamples);
+
+            for (int ch = 0; ch < numChannels; ++ch)
+            {
+                float* dst = buffer.getWritePointer(ch);
+                for (int i = 0; i < numSamples; ++i)
+                    dst[i] = static_cast<float>(outBuf[static_cast<size_t>(i)]);
+            }
+        }
+
+        if (irLoaded)
+        {
+            juce::dsp::AudioBlock<float> block(buffer);
+            juce::dsp::ProcessContextReplacing<float> context(block);
+            irProcessor.process(context);
+        }
     }
+
+    buffer.applyGain(masterGainLin);
+
+    float maxOut = 0.0f;
+    for (int ch = 0; ch < numChannels; ++ch)
+    {
+        const float* data = buffer.getReadPointer(ch);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float absSample = std::abs(data[i]);
+            if (absSample > maxOut)
+                maxOut = absSample;
+        }
+    }
+    outputLevel.store(maxOut);
 }
+
+bool PetizoNamAudioProcessor::hasEditor() const { return true; }
 
 juce::AudioProcessorEditor* PetizoNamAudioProcessor::createEditor()
 {
-    return new PetizoNamAudioProcessorEditor (*this);
+    return new PetizoNamAudioProcessorEditor(*this);
+}
+
+void PetizoNamAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
+{
+    auto state = apvts.copyState();
+    std::unique_ptr<juce::XmlElement> xml(state.createXml());
+    copyXmlToBinary(*xml, destData);
+}
+
+void PetizoNamAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
+{
+    std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
+    if (xmlState != nullptr && xmlState->hasTagName(apvts.state.getType()))
+        apvts.replaceState(juce::ValueTree::fromXml(*xmlState));
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
